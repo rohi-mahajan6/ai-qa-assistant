@@ -101,9 +101,26 @@ heal: test passes after healing. Review the diff before committing.
 
 ## In GitHub Actions
 
+`.github/workflows/ci.yml` runs on every push to `main`, on pull requests and by hand. It has two jobs.
+
+**suite** runs `npx playwright test`. If anything fails, it runs `heal.js` on each spec and saves the result as `heal.patch`. The patch shows up in the job summary and as an artifact. The job still fails: a healed test is a proposal, and someone should read the diff before it goes in. To apply it:
+
+```bash
+git apply heal.patch
+```
+
+**heal-demo** copies the two broken examples into `tests/` and checks that `heal.js` fixes the broken locator and refuses the assertion failure without touching the file. It calls the model on every run, so it skips pull requests.
+
+Setup, under Settings > Secrets and variables > Actions:
+
+- secret `LLM_API_KEY`
+- variable `AI_MODEL`, for example `google/gemini-3.8-flash`
+
+PRs from forks don't get secrets, so on those the heal step is skipped and you only see the plain test result.
+
+To add healing to another project's workflow, the step is:
+
 ```yaml
-- run: npm ci
-- run: npx playwright install --with-deps chromium
 - run: node heal.js tests/login.spec.js
   env:
     LLM_API_KEY: ${{ secrets.LLM_API_KEY }}

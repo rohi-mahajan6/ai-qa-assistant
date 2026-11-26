@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Set LLM_API_KEY as a repository secret and AI_MODEL as a repository variable
+# (Settings > Secrets and variables > Actions).
+env:
+  LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+  AI_MODEL: ${{ vars.AI_MODEL }}
+
+jobs:
+  suite:
+    name: Run tests, heal if they break
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run tests
+        id: tests
+        continue-on-error: true
+        run: npx playwright test
+
+      # Only runs when the suite failed. Fork PRs get no secrets, so it is skipped there.
+      # heal.js puts a file back if it can't make it pass, so the diff only holds real fixes.
+      - name: Try to heal failing specs
+        if: steps.tests.outcome == 'failure' && env.LLM_API_KEY != ''
+        run: |
+          for spec in tests/*.spec.js; do
+            node heal.js "$spec" || echo "::warning file=$spec::heal.js could not fix $spec"
+          done
+          git diff > heal.patch
+          if [ -s heal.patch ]; then
+            {
+              echo '### heal.js proposed a fix'
+              echo 'Download the `heal-patch` artifact, review it and apply it with `git apply heal.patch`.'
+              echo '```diff'
+              cat heal.patch
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'heal.js found nothing it could fix.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload heal patch
+        if: hashFiles('heal.patch') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: heal-patch
+          path: heal.patch
+          retention-days: 14
+
+      - name: Upload traces
+        if: steps.tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: test-results
+          retention-days: 14
+
+      # A healed test is a proposal, not a pass. The job stays red until someone
+      # reviews the patch and commits it.
+      - name: Fail if the committed tests failed
+        if: steps.tests.outcome == 'failure'
+        run: |
+          echo "::error::The committed tests failed. Check the job summary for any fix heal.js proposed."
+          exit 1
+
+  heal-demo:
+    name: Heal the broken examples
+    # Calls the LLM on every run, so it skips pull requests to save credits.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Check the LLM settings
+        run: |
+          if [ -z "$LLM_API_KEY" ] || [ -z "$AI_MODEL" ]; then
+            echo "::error::Add the LLM_API_KEY secret and the AI_MODEL variable in the repository settings."
+            exit 1
+          fi
+
+      - name: Heal a broken locator
+        run: |
+          cp examples/broken/login-broken.spec.js tests/
+          node heal.js tests/login-broken.spec.js
+          if cmp -s examples/broken/login-broken.spec.js tests/login-broken.spec.js; then
+            echo "::error::heal.js exited 0 but did not change the file"
+            exit 1
+          fi
+          {
+            echo '### Broken locator healed'
+            echo '```diff'
+            diff -u examples/broken/login-broken.spec.js tests/login-broken.spec.js || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Refuse to heal an assertion failure
+        run: |
+          cp examples/broken/wrong-title.spec.js tests/
+          if node heal.js tests/wrong-title.spec.js; then
+            echo "::error::heal.js should exit 1 on an assertion failure"
+            exit 1
+          fi
+          if ! cmp -s examples/broken/wrong-title.spec.js tests/wrong-title.spec.js; then
+            echo "::error::heal.js changed a file it should have left alone"
+            exit 1
+          fi
+          echo '### Assertion failure refused, file unchanged' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload healed spec
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: healed-spec
+          path: tests/login-broken.spec.js
+          retention-days: 14

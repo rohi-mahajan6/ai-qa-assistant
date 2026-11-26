@@ -1,0 +1,23 @@
+{
+  "name": "ai-qa-assistant",
+  "version": "0.1.0",
+  "description": "CLI that turns plain-English test scenarios into Playwright specs and fixes broken locators in CI",
+  "license": "MIT",
+  "author": "Rohit Mahajan",
+  "type": "commonjs",
+  "bin": {
+    "qa-generate": "generate.js",
+    "qa-heal": "heal.js"
+  },
+  "scripts": {
+    "generate": "node generate.js",
+    "heal": "node heal.js",
+    "test": "playwright test"
+  },
+  "engines": {
+    "node": ">=20.12"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

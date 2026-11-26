@@ -1,0 +1,4 @@
+Go to saucedemo.com
+Log in with username "standard_user" and password "secret_sauce"
+Add the Sauce Labs Backpack to the cart
+Verify the cart badge shows 1
